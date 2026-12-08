@@ -14,8 +14,8 @@ describe('subtitle endpoint', () => {
         expect(response.status).toBe(200);
         expect(response.headers.get('Content-Type')).toContain('text/plain');
         expect(await response.text()).toBe(
-            '1\r\n00:00:00,000 --> 00:00:05,300\r\n你好。\r\n\r\n' +
-            '2\r\n00:00:05,000 --> 00:00:10,000\r\n世界！',
+            '1\r\n00:00:00,300 --> 00:00:05,300\r\n你好。\r\n\r\n' +
+            '2\r\n00:00:05,300 --> 00:00:10,300\r\n世界！',
         );
     });
 

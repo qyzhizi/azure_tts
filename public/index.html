@@ -296,7 +296,7 @@
                 }
                 subtitleBlob = await subtitleResponse.blob();
                 subtitleButton.disabled = false;
-                status.textContent = '音频和字幕已生成。时间戳按文本长度估算，句间增加约 0.3 秒缓冲。';
+                status.textContent = '音频和字幕已生成。字幕时间戳按文本长度估算，整体延后 0.3 秒。';
 
                 if (play) {
                     audioPlayer.play().catch((error) => console.error('Audio playback failed:', error));

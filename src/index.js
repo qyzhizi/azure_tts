@@ -50,7 +50,7 @@ const decodeXmlEntities = (text) =>
         }[value.toLowerCase()] ?? entity;
     });
 
-const SUBTITLE_END_BUFFER_MS = 300;
+const SUBTITLE_DELAY_MS = 300;
 
 const splitSubtitleText = (text) => {
     const sentences = text
@@ -93,8 +93,9 @@ const createSrt = (text, duration) => {
         const end = index === cues.length - 1
             ? totalDuration
             : Math.round(start + totalDuration * Array.from(cue).length / totalWeight);
-        const displayEnd = Math.min(totalDuration, end + SUBTITLE_END_BUFFER_MS);
-        const entry = `${index + 1}\r\n${formatSrtTimestamp(start)} --> ${formatSrtTimestamp(displayEnd)}\r\n${cue}`;
+        const displayStart = start + SUBTITLE_DELAY_MS;
+        const displayEnd = end + SUBTITLE_DELAY_MS;
+        const entry = `${index + 1}\r\n${formatSrtTimestamp(displayStart)} --> ${formatSrtTimestamp(displayEnd)}\r\n${cue}`;
         start = end;
         return entry;
     }).join("\r\n\r\n");
