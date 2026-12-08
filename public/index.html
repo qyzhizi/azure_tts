@@ -159,8 +159,9 @@
             <div class="button-group">
                 <button onclick="playAudio()">播放音频</button>
                 <button onclick="downloadAudio()">下载音频</button>
-
+                <button id="downloadSubtitleButton" onclick="downloadSubtitle()" disabled>下载字幕（SRT）</button>
             </div>
+            <p id="generationStatus" role="status" aria-live="polite"></p>
             <div class="button-group">
                 <button onclick="legado()">一键导入阅读</button>
                 <button onclick="sourceReader()">复制源阅读tts链接</button>
@@ -212,62 +213,115 @@
         // 当声音选项更改时更新声音风格选项
         voiceSelect.addEventListener("change", updateVoiceStyleOptions);
 
-        function playAudio() {
+        let subtitleBlob = null;
+        let audioObjectUrl = null;
+        let isGeneratingAudio = false;
+
+        function downloadBlob(blob, filename) {
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = filename;
+            link.style.display = 'none';
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        }
+
+        function waitForAudioMetadata(audioUrl) {
+            return new Promise((resolve, reject) => {
+                const audioPlayer = document.getElementById("audioPlayer");
+                const onLoaded = () => {
+                    cleanup();
+                    resolve(audioPlayer.duration);
+                };
+                const onError = () => {
+                    cleanup();
+                    reject(new Error('无法读取生成音频的时长。'));
+                };
+                const cleanup = () => {
+                    audioPlayer.removeEventListener('loadedmetadata', onLoaded);
+                    audioPlayer.removeEventListener('error', onError);
+                };
+
+                audioPlayer.addEventListener('loadedmetadata', onLoaded, { once: true });
+                audioPlayer.addEventListener('error', onError, { once: true });
+                audioPlayer.src = audioUrl;
+            });
+        }
+
+        async function generateAudio({ play = false, download = false } = {}) {
+            if (isGeneratingAudio) return;
+
             const voice = document.getElementById("voiceSelect").value;
             const voiceStyle = document.getElementById("voiceStyleSelect").value;
             const rate = document.getElementById("rateRange").value;
             const pitch = document.getElementById("pitchRange").value;
             const text = document.getElementById("ssmlInput").value;
             const audioPlayer = document.getElementById("audioPlayer");
+            const status = document.getElementById("generationStatus");
+            const subtitleButton = document.getElementById("downloadSubtitleButton");
 
-            const url = "/audio";
-            const payload = {
-                voice: voice,
-                voiceStyle: voiceStyle,
-                rate: rate,
-                pitch: pitch,
-                text: text,
-            };
+            isGeneratingAudio = true;
+            subtitleBlob = null;
+            subtitleButton.disabled = true;
+            status.textContent = '正在生成音频和字幕...';
 
-            // 发起请求生成音频
-            fetch(url, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify(payload),
-            })
-                .then((response) => {
-                    if (!response.ok) {
-                        throw new Error('Network response was not ok');
-                    }
-                    return response.blob(); // 获取音频 blob 数据
-                })
-                .then((audioBlob) => {
-                    const audioUrl = URL.createObjectURL(audioBlob);
-                    audioPlayer.src = audioUrl; // 将生成的音频设置为播放器的源
-                    audioPlayer.play();
-                })
-                .catch((error) => {
-                    console.error('Error:', error);
-                    alert('Failed to generate or play audio. Please check your input or try again.');
+            try {
+                const response = await fetch('/audio', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ voice, voiceStyle, rate, pitch, text }),
                 });
+                if (!response.ok) {
+                    throw new Error(`音频生成失败（HTTP ${response.status}）`);
+                }
+
+                const audioBlob = await response.blob();
+                if (download) downloadBlob(audioBlob, 'audio.mp3');
+                if (audioObjectUrl) URL.revokeObjectURL(audioObjectUrl);
+                audioObjectUrl = URL.createObjectURL(audioBlob);
+                const duration = await waitForAudioMetadata(audioObjectUrl);
+                if (!Number.isFinite(duration) || duration <= 0) {
+                    throw new Error('无法读取音频时长，未能生成字幕。');
+                }
+
+                const subtitleResponse = await fetch('/subtitle', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ text, duration }),
+                });
+                if (!subtitleResponse.ok) {
+                    throw new Error(`字幕生成失败（HTTP ${subtitleResponse.status}）`);
+                }
+                subtitleBlob = await subtitleResponse.blob();
+                subtitleButton.disabled = false;
+                status.textContent = '音频和字幕已生成。字幕时间戳按文本长度估算。';
+
+                if (play) {
+                    audioPlayer.play().catch((error) => console.error('Audio playback failed:', error));
+                }
+            } catch (error) {
+                console.error('Audio or subtitle generation failed:', error);
+                status.textContent = error.message;
+                alert(error.message);
+            } finally {
+                isGeneratingAudio = false;
+            }
+        }
+
+        function playAudio() {
+            generateAudio({ play: true });
         }
 
         function downloadAudio() {
-            const voice = document.getElementById("voiceSelect").value;
-            const voiceStyle = document.getElementById("voiceStyleSelect").value;
-            const rate = document.getElementById("rateRange").value;
-            const pitch = document.getElementById("pitchRange").value;
-            const text = document.getElementById("ssmlInput").value;
-            const url = `/audio?voice=${encodeURIComponent(voice)}&voiceStyle=${encodeURIComponent(voiceStyle)}&rate=${encodeURIComponent(rate)}&pitch=${encodeURIComponent(pitch)}&text=${encodeURIComponent(text)}`;
-            const link = document.createElement('a');
-            link.href = url;
-            link.download = 'audio.mp3';
-            link.style.display = 'none';
-            document.body.appendChild(link);
-            link.click();
-            document.body.removeChild(link);
+            generateAudio({ download: true });
+        }
+
+        function downloadSubtitle() {
+            if (subtitleBlob) {
+                downloadBlob(subtitleBlob, 'subtitle.srt');
+            }
         }
         function legado() {
             const voice = document.getElementById("voiceSelect").value;

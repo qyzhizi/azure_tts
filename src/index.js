@@ -29,6 +29,70 @@ const speechApi = async (ssml, region, ttsHeaders) => {
     }
 };
 
+const decodeXmlEntities = (text) =>
+    text.replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (entity, value) => {
+        if (value[0] === "#") {
+            const codePoint = value[1].toLowerCase() === "x"
+                ? Number.parseInt(value.slice(2), 16)
+                : Number.parseInt(value.slice(1), 10);
+            return Number.isInteger(codePoint) && codePoint >= 0 && codePoint <= 0x10ffff &&
+                (codePoint < 0xd800 || codePoint > 0xdfff)
+                ? String.fromCodePoint(codePoint)
+                : entity;
+        }
+
+        return {
+            amp: "&",
+            lt: "<",
+            gt: ">",
+            quot: '"',
+            apos: "'",
+        }[value.toLowerCase()] ?? entity;
+    });
+
+const splitSubtitleText = (text) => {
+    const sentences = text
+        .replace(/<[^>]*>/g, " ")
+        .split(/(?<=[。！？.!?；;\n])/u)
+        .map((sentence) => sentence.replace(/\s+/g, " ").trim())
+        .filter(Boolean);
+    const cues = [];
+
+    for (const sentence of sentences) {
+        const characters = Array.from(sentence);
+        for (let index = 0; index < characters.length; index += 40) {
+            const cue = characters.slice(index, index + 40).join("").trim();
+            if (cue) cues.push(cue);
+        }
+    }
+
+    return cues;
+};
+
+const formatSrtTimestamp = (milliseconds) => {
+    const hours = Math.floor(milliseconds / 3600000);
+    const minutes = Math.floor((milliseconds % 3600000) / 60000);
+    const seconds = Math.floor((milliseconds % 60000) / 1000);
+    const millis = milliseconds % 1000;
+    return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")},${String(millis).padStart(3, "0")}`;
+};
+
+const createSrt = (text, duration) => {
+    const cues = splitSubtitleText(decodeXmlEntities(text));
+    const totalDuration = Math.round(duration * 1000);
+    const totalWeight = cues.reduce((total, cue) => total + Array.from(cue).length, 0);
+    let start = 0;
+
+    return cues.map((cue, index) => {
+        const end = index === cues.length - 1
+            ? totalDuration
+            : Math.round(start + totalDuration * Array.from(cue).length / totalWeight);
+        const entry = `${index + 1}\r\n${formatSrtTimestamp(start)} --> ${formatSrtTimestamp(end)}\r\n${cue}`;
+        start = end;
+        return entry;
+    }).join("\r\n\r\n");
+};
+
 export default {
     async fetch(request, env) {
         const secretKey = env.SECRET_KEY;
@@ -74,7 +138,52 @@ export default {
                     },
                 });
             }
-        }else if (url.pathname === "/audio") {
+        } else if (url.pathname === "/subtitle") {
+            if (request.method !== "POST") {
+                return new Response("Method not allowed", { status: 405 });
+            }
+
+            try {
+                let body;
+                try {
+                    body = await request.json();
+                } catch {
+                    return new Response("Invalid JSON body", { status: 400 });
+                }
+
+                if (!body || typeof body !== "object") {
+                    return new Response("Invalid JSON body", { status: 400 });
+                }
+
+                const { text, duration } = body;
+                if (typeof text !== "string" || !text.trim() ||
+                    typeof duration !== "number" || !Number.isFinite(duration) ||
+                    duration <= 0 || !Number.isSafeInteger(Math.round(duration * 1000))) {
+                    return new Response("Text and a valid audio duration are required", { status: 400 });
+                }
+
+                const subtitle = createSrt(text, duration);
+                if (!subtitle) {
+                    return new Response("No subtitle text found", { status: 400 });
+                }
+                return new Response(subtitle, {
+                    headers: {
+                        "Content-Type": "text/plain;charset=UTF-8",
+                        "Content-Disposition": 'attachment; filename="subtitle.srt"',
+                        "Access-Control-Allow-Origin": "*",
+                    },
+                });
+            } catch (error) {
+                console.error("Subtitle generation error:", error);
+                return new Response(JSON.stringify({ error: error.message }), {
+                    status: 500,
+                    headers: {
+                        "Content-Type": "application/json",
+                        "Access-Control-Allow-Origin": "*",
+                    },
+                });
+            }
+        } else if (url.pathname === "/audio") {
             try {
                 if (request.method === "POST") {
                     const body = await request.json();
