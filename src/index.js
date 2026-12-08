@@ -50,6 +50,8 @@ const decodeXmlEntities = (text) =>
         }[value.toLowerCase()] ?? entity;
     });
 
+const SUBTITLE_END_BUFFER_MS = 300;
+
 const splitSubtitleText = (text) => {
     const sentences = text
         .replace(/<[^>]*>/g, " ")
@@ -62,6 +64,10 @@ const splitSubtitleText = (text) => {
         const characters = Array.from(sentence);
         for (let index = 0; index < characters.length; index += 40) {
             const cue = characters.slice(index, index + 40).join("").trim();
+            if (/^[。！？.!?；;，,、：:）)\]}》」』】]+$/u.test(cue) && cues.length > 0) {
+                cues[cues.length - 1] += cue;
+                continue;
+            }
             if (cue) cues.push(cue);
         }
     }
@@ -87,7 +93,8 @@ const createSrt = (text, duration) => {
         const end = index === cues.length - 1
             ? totalDuration
             : Math.round(start + totalDuration * Array.from(cue).length / totalWeight);
-        const entry = `${index + 1}\r\n${formatSrtTimestamp(start)} --> ${formatSrtTimestamp(end)}\r\n${cue}`;
+        const displayEnd = Math.min(totalDuration, end + SUBTITLE_END_BUFFER_MS);
+        const entry = `${index + 1}\r\n${formatSrtTimestamp(start)} --> ${formatSrtTimestamp(displayEnd)}\r\n${cue}`;
         start = end;
         return entry;
     }).join("\r\n\r\n");
