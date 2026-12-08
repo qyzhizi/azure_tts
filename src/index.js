@@ -50,7 +50,7 @@ const decodeXmlEntities = (text) =>
         }[value.toLowerCase()] ?? entity;
     });
 
-const SUBTITLE_DELAY_MS = 400;
+const SUBTITLE_DELAY_MS = 500;
 
 const splitSubtitleText = (text) => {
     const sentences = text
