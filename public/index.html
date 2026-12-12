@@ -143,6 +143,73 @@
             background: #fff;
         }
 
+        .microphone-monitor {
+            margin: 16px 0;
+            padding: 14px;
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            background: #f8f9fa;
+        }
+
+        .microphone-controls {
+            display: flex;
+            align-items: end;
+            gap: 10px;
+        }
+
+        .microphone-controls label {
+            flex: 1;
+            margin: 0;
+        }
+
+        .microphone-controls select {
+            box-sizing: border-box;
+            width: 100%;
+            margin: 5px 0 0;
+        }
+
+        .microphone-status {
+            min-height: 1.5em;
+            margin: 10px 0;
+        }
+
+        .microphone-meter-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        #microphoneMeter {
+            display: flex;
+            flex: 1;
+            gap: 2px;
+            min-width: 0;
+        }
+
+        .microphone-meter-bar {
+            flex: 1;
+            height: 12px;
+            border-radius: 1px;
+            background: #d6d6d6;
+        }
+
+        .microphone-meter-bar.active {
+            background: #4caf50;
+        }
+
+        #microphoneLevel {
+            min-width: 56px;
+            text-align: right;
+            font-variant-numeric: tabular-nums;
+        }
+
+        @media (max-width: 480px) {
+            .microphone-controls {
+                align-items: stretch;
+                flex-direction: column;
+            }
+        }
+
         .speech-to-text textarea {
             box-sizing: border-box;
             min-height: 120px;
@@ -194,6 +261,24 @@
         <section class="speech-to-text" aria-labelledby="transcriptionHeading">
             <h2 id="transcriptionHeading">语音转文字</h2>
             <p>点击开始录音，停止后将自动识别中文、英文或中英混合内容。</p>
+            <div class="microphone-monitor">
+                <div class="microphone-controls">
+                    <label for="microphoneSelect">麦克风设备：
+                        <select id="microphoneSelect" aria-describedby="microphoneStatus">
+                            <option value="">正在读取麦克风设备...</option>
+                        </select>
+                    </label>
+                    <button id="microphoneTestButton" type="button">测试麦克风</button>
+                </div>
+                <p id="microphoneStatus" class="microphone-status" role="status" aria-live="polite">
+                    点击“测试麦克风”并说话，确认设备能采集到声音。
+                </p>
+                <div class="microphone-meter-row">
+                    <div id="microphoneMeter" role="meter" aria-label="实时麦克风音量"
+                        aria-valuemin="-60" aria-valuemax="0" aria-valuenow="-60"></div>
+                    <span id="microphoneLevel">-60 dB</span>
+                </div>
+            </div>
             <div class="button-group">
                 <button id="startRecordingButton" type="button">开始录音</button>
                 <button id="stopRecordingButton" type="button" disabled>停止并识别</button>
@@ -217,12 +302,205 @@
     <script>
         const startRecordingButton = document.getElementById("startRecordingButton");
         const stopRecordingButton = document.getElementById("stopRecordingButton");
+        const microphoneSelect = document.getElementById("microphoneSelect");
+        const microphoneTestButton = document.getElementById("microphoneTestButton");
+        const microphoneStatus = document.getElementById("microphoneStatus");
+        const microphoneMeter = document.getElementById("microphoneMeter");
+        const microphoneLevel = document.getElementById("microphoneLevel");
         const recordingStatus = document.getElementById("recordingStatus");
         const recordingPlayer = document.getElementById("recordingPlayer");
         const transcriptionResult = document.getElementById("transcriptionResult");
         let mediaRecorder = null;
         let recordedChunks = [];
         let recordingObjectUrl = null;
+        let microphoneMonitorStream = null;
+        let microphoneAudioContext = null;
+        let microphoneAnalyser = null;
+        let microphoneSamples = null;
+        let microphoneAnimationFrame = null;
+        let microphoneMeterBars = [];
+        let microphoneSignalDetected = false;
+
+        for (let index = 0; index < 32; index++) {
+            const bar = document.createElement("span");
+            bar.className = "microphone-meter-bar";
+            microphoneMeter.appendChild(bar);
+            microphoneMeterBars.push(bar);
+        }
+
+        async function refreshMicrophoneDevices(preferredDeviceId = microphoneSelect.value) {
+            if (!navigator.mediaDevices?.enumerateDevices) {
+                microphoneSelect.replaceChildren(new Option("设备列表不可用", ""));
+                microphoneSelect.disabled = true;
+                return;
+            }
+
+            const devices = await navigator.mediaDevices.enumerateDevices();
+            const microphones = devices.filter((device) => device.kind === "audioinput");
+            microphoneSelect.replaceChildren();
+
+            if (!microphones.length) {
+                microphoneSelect.appendChild(new Option("未发现麦克风设备", ""));
+                microphoneSelect.disabled = true;
+                return;
+            }
+
+            microphones.forEach((device, index) => {
+                const name = device.label || `麦克风 ${index + 1}`;
+                microphoneSelect.appendChild(new Option(name, device.deviceId));
+            });
+            microphoneSelect.disabled = false;
+
+            const preferredDevice = microphones.find((device) => device.deviceId === preferredDeviceId);
+            const defaultDevice = microphones.find((device) => device.deviceId === "default");
+            microphoneSelect.value = (preferredDevice || defaultDevice || microphones[0]).deviceId;
+        }
+
+        function resetMicrophoneMeter() {
+            microphoneMeterBars.forEach((bar) => bar.classList.remove("active"));
+            microphoneLevel.textContent = "-60 dB";
+            microphoneMeter.setAttribute("aria-valuenow", "-60");
+        }
+
+        async function stopMicrophoneMonitor(updateStatus = true) {
+            if (microphoneAnimationFrame !== null) {
+                cancelAnimationFrame(microphoneAnimationFrame);
+                microphoneAnimationFrame = null;
+            }
+
+            const stream = microphoneMonitorStream;
+            microphoneMonitorStream = null;
+            stream?.getTracks().forEach((track) => track.stop());
+
+            const audioContext = microphoneAudioContext;
+            microphoneAudioContext = null;
+            microphoneAnalyser = null;
+            microphoneSamples = null;
+            if (audioContext && audioContext.state !== "closed") {
+                await audioContext.close();
+            }
+
+            microphoneTestButton.textContent = "测试麦克风";
+            microphoneSignalDetected = false;
+            resetMicrophoneMeter();
+            if (updateStatus) {
+                microphoneStatus.textContent = "麦克风检测已停止。";
+            }
+        }
+
+        function updateMicrophoneMeter() {
+            if (!microphoneAnalyser || !microphoneSamples) return;
+
+            microphoneAnalyser.getFloatTimeDomainData(microphoneSamples);
+            const sumSquares = microphoneSamples.reduce((sum, sample) => sum + sample * sample, 0);
+            const rms = Math.sqrt(sumSquares / microphoneSamples.length);
+            const decibels = rms > 0 ? Math.max(-60, Math.min(0, 20 * Math.log10(rms))) : -60;
+            const activeBars = Math.round(((decibels + 60) / 60) * microphoneMeterBars.length);
+
+            microphoneMeterBars.forEach((bar, index) => {
+                bar.classList.toggle("active", index < activeBars);
+            });
+            microphoneLevel.textContent = `${Math.round(decibels)} dB`;
+            microphoneMeter.setAttribute("aria-valuenow", String(Math.round(decibels)));
+            if (decibels > -50) microphoneSignalDetected = true;
+            else if (decibels < -55) microphoneSignalDetected = false;
+            const status = microphoneSignalDetected
+                ? "检测到声音，麦克风工作正常。"
+                : "正在监听，请对着麦克风说话；若音量一直很低，请检查设备和静音设置。";
+            if (microphoneStatus.textContent !== status) {
+                microphoneStatus.textContent = status;
+            }
+            microphoneAnimationFrame = requestAnimationFrame(updateMicrophoneMeter);
+        }
+
+        async function startMicrophoneMonitor() {
+            if (!navigator.mediaDevices?.getUserMedia) {
+                microphoneStatus.textContent = "当前浏览器不支持麦克风访问，请使用最新版浏览器并通过 HTTPS 访问。";
+                return;
+            }
+
+            microphoneTestButton.disabled = true;
+            try {
+                const selectedDeviceId = microphoneSelect.value;
+                const audio = selectedDeviceId
+                    ? { deviceId: { exact: selectedDeviceId } }
+                    : true;
+                microphoneMonitorStream = await navigator.mediaDevices.getUserMedia({ audio });
+                await refreshMicrophoneDevices(
+                    microphoneMonitorStream.getAudioTracks()[0]?.getSettings().deviceId || selectedDeviceId,
+                );
+
+                const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+                if (!AudioContextClass) {
+                    throw new Error("当前浏览器不支持实时音量检测。");
+                }
+
+                microphoneAudioContext = new AudioContextClass();
+                microphoneAnalyser = microphoneAudioContext.createAnalyser();
+                microphoneAnalyser.fftSize = 2048;
+                microphoneSamples = new Float32Array(microphoneAnalyser.fftSize);
+                microphoneAudioContext.createMediaStreamSource(microphoneMonitorStream)
+                    .connect(microphoneAnalyser);
+                await microphoneAudioContext.resume();
+
+                microphoneTestButton.textContent = "停止检测";
+                microphoneStatus.textContent = "正在监听，请对着麦克风说话。";
+                updateMicrophoneMeter();
+            } catch (error) {
+                await stopMicrophoneMonitor(false);
+                console.error("Microphone test failed:", error);
+                microphoneStatus.textContent = `无法检测麦克风：${error.message || error}`;
+            } finally {
+                microphoneTestButton.disabled = false;
+            }
+        }
+
+        microphoneTestButton.disabled = !navigator.mediaDevices?.getUserMedia;
+        if (microphoneTestButton.disabled) {
+            microphoneStatus.textContent = "当前浏览器不支持麦克风访问，请使用最新版浏览器并通过 HTTPS 访问。";
+        }
+        refreshMicrophoneDevices().catch((error) => {
+            console.error("Microphone device listing failed:", error);
+            microphoneStatus.textContent = `无法读取麦克风设备：${error.message || error}`;
+        });
+        navigator.mediaDevices?.addEventListener("devicechange", () => {
+            refreshMicrophoneDevices().catch((error) => {
+                console.error("Microphone device refresh failed:", error);
+                microphoneStatus.textContent = `无法更新麦克风设备：${error.message || error}`;
+            });
+        });
+
+        microphoneTestButton.addEventListener("click", async () => {
+            if (microphoneMonitorStream) {
+                microphoneTestButton.disabled = true;
+                try {
+                    await stopMicrophoneMonitor();
+                } catch (error) {
+                    console.error("Microphone test shutdown failed:", error);
+                    microphoneStatus.textContent = `停止麦克风检测失败：${error.message || error}`;
+                } finally {
+                    microphoneTestButton.disabled = false;
+                }
+                return;
+            }
+
+            await startMicrophoneMonitor();
+        });
+
+        microphoneSelect.addEventListener("change", async () => {
+            if (!microphoneMonitorStream) return;
+
+            microphoneTestButton.disabled = true;
+            try {
+                await stopMicrophoneMonitor(false);
+                await startMicrophoneMonitor();
+            } catch (error) {
+                console.error("Microphone device switch failed:", error);
+                microphoneStatus.textContent = `切换麦克风失败：${error.message || error}`;
+            } finally {
+                microphoneTestButton.disabled = false;
+            }
+        });
 
         function clearRecordingPlayback() {
             if (recordingObjectUrl) {
@@ -336,11 +614,21 @@
             }
 
             startRecordingButton.disabled = true;
+            microphoneSelect.disabled = true;
+            microphoneTestButton.disabled = true;
             recordingStatus.textContent = "正在请求麦克风权限...";
             let stream;
             try {
-                stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                if (microphoneMonitorStream) {
+                    await stopMicrophoneMonitor();
+                }
+                const selectedDeviceId = microphoneSelect.value;
+                const audio = selectedDeviceId
+                    ? { deviceId: { exact: selectedDeviceId } }
+                    : true;
+                stream = await navigator.mediaDevices.getUserMedia({ audio });
                 clearRecordingPlayback();
+                transcriptionResult.value = "";
                 recordedChunks = [];
                 mediaRecorder = new MediaRecorder(stream);
                 const recorder = mediaRecorder;
@@ -372,6 +660,8 @@
                         recordingStatus.textContent = error.message || "语音识别失败。";
                     } finally {
                         startRecordingButton.disabled = false;
+                        microphoneSelect.disabled = false;
+                        microphoneTestButton.disabled = !navigator.mediaDevices?.getUserMedia;
                         if (mediaRecorder === recorder) mediaRecorder = null;
                     }
                 }, { once: true });
@@ -383,6 +673,8 @@
                 console.error("Microphone access failed:", error);
                 recordingStatus.textContent = error.message || "无法访问麦克风，请检查浏览器权限。";
                 startRecordingButton.disabled = false;
+                microphoneSelect.disabled = false;
+                microphoneTestButton.disabled = !navigator.mediaDevices?.getUserMedia;
             }
         });
 
