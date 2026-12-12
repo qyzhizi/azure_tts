@@ -193,12 +193,14 @@
 
         <section class="speech-to-text" aria-labelledby="transcriptionHeading">
             <h2 id="transcriptionHeading">语音转文字</h2>
-            <p>点击开始录音，停止后将自动识别为简体中文。</p>
+            <p>点击开始录音，停止后将自动识别中文、英文或中英混合内容。</p>
             <div class="button-group">
                 <button id="startRecordingButton" type="button">开始录音</button>
                 <button id="stopRecordingButton" type="button" disabled>停止并识别</button>
             </div>
             <p id="recordingStatus" role="status" aria-live="polite">等待开始录音。</p>
+            <label for="recordingPlayer">录音回放：</label>
+            <audio id="recordingPlayer" controls hidden></audio>
             <label for="transcriptionResult">识别结果：</label>
             <textarea id="transcriptionResult" rows="6" readonly></textarea>
         </section>
@@ -216,9 +218,28 @@
         const startRecordingButton = document.getElementById("startRecordingButton");
         const stopRecordingButton = document.getElementById("stopRecordingButton");
         const recordingStatus = document.getElementById("recordingStatus");
+        const recordingPlayer = document.getElementById("recordingPlayer");
         const transcriptionResult = document.getElementById("transcriptionResult");
         let mediaRecorder = null;
         let recordedChunks = [];
+        let recordingObjectUrl = null;
+
+        function clearRecordingPlayback() {
+            if (recordingObjectUrl) {
+                URL.revokeObjectURL(recordingObjectUrl);
+                recordingObjectUrl = null;
+            }
+            recordingPlayer.removeAttribute("src");
+            recordingPlayer.hidden = true;
+        }
+
+        function setRecordingPlayback(recording) {
+            clearRecordingPlayback();
+            recordingObjectUrl = URL.createObjectURL(recording);
+            recordingPlayer.src = recordingObjectUrl;
+            recordingPlayer.hidden = false;
+            recordingPlayer.load();
+        }
 
         function encodeWav(audioBuffer) {
             const samples = audioBuffer.getChannelData(0);
@@ -292,7 +313,13 @@
             }
 
             transcriptionResult.value = result.text || "";
-            recordingStatus.textContent = result.text ? "识别完成。" : "没有识别到语音内容。";
+            const detectedLocales = Array.isArray(result.locales) ? result.locales : [];
+            const localeStatus = detectedLocales.length
+                ? `（检测到语言：${detectedLocales.join("、")}）`
+                : "";
+            recordingStatus.textContent = result.text
+                ? `识别完成${localeStatus}。`
+                : "没有识别到语音内容。";
         }
 
         startRecordingButton.addEventListener("click", async () => {
@@ -306,6 +333,7 @@
             let stream;
             try {
                 stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                clearRecordingPlayback();
                 recordedChunks = [];
                 mediaRecorder = new MediaRecorder(stream);
                 mediaRecorder.addEventListener("dataavailable", (event) => {
@@ -316,6 +344,7 @@
                     stopRecordingButton.disabled = true;
                     try {
                         const recording = new Blob(recordedChunks, { type: mediaRecorder.mimeType });
+                        setRecordingPlayback(recording);
                         await transcribeRecording(recording);
                     } catch (error) {
                         console.error("Speech transcription failed:", error);

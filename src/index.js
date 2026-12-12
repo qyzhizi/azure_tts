@@ -168,10 +168,10 @@ export default {
 
                 const speechForm = new FormData();
                 speechForm.append("audio", audio, audio.name || "recording.wav");
-                speechForm.append("definition", JSON.stringify({ locales: ["zh-CN"] }));
+                speechForm.append("definition", JSON.stringify({ locales: [] }));
 
                 const response = await fetch(
-                    "https://eastus.api.cognitive.microsoft.com/speechtotext/transcriptions:transcribe?api-version=2025-10-15",
+                    `https://${region}.api.cognitive.microsoft.com/speechtotext/transcriptions:transcribe?api-version=2025-10-15`,
                     {
                         method: "POST",
                         headers: { "Ocp-Apim-Subscription-Key": secretKey },
@@ -196,8 +196,13 @@ export default {
                 const text = Array.isArray(result.combinedPhrases)
                     ? result.combinedPhrases.map((phrase) => phrase.text).filter(Boolean).join("\n")
                     : "";
+                const locales = Array.isArray(result.phrases)
+                    ? [...new Set(result.phrases
+                        .map((phrase) => phrase.locale)
+                        .filter((locale) => typeof locale === "string" && locale))]
+                    : [];
 
-                return Response.json({ text });
+                return Response.json({ text, locales });
             } catch (error) {
                 console.error("Speech transcription error:", error);
                 return Response.json({ error: error.message }, { status: 500 });

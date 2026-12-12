@@ -8,11 +8,15 @@ afterEach(() => {
 describe('transcription endpoint', () => {
     it('sends the recording to Azure with the configured secret and returns recognized text', async () => {
         const azureFetch = vi.fn(async (url, options) => {
+            expect(url).toContain('https://westus.api.cognitive.microsoft.com/');
             expect(url).toContain('/speechtotext/transcriptions:transcribe?api-version=2025-10-15');
             expect(options.headers['Ocp-Apim-Subscription-Key']).toBe('test-secret');
-            expect(options.body.get('definition')).toBe('{"locales":["zh-CN"]}');
+            expect(options.body.get('definition')).toBe('{"locales":[]}');
             expect(options.body.get('audio').name).toBe('recording.wav');
-            return Response.json({ combinedPhrases: [{ text: '你好。' }, { text: '世界。' }] });
+            return Response.json({
+                combinedPhrases: [{ text: '你好。 Hello.' }],
+                phrases: [{ locale: 'zh-CN' }, { locale: 'en-US' }, { locale: 'zh-CN' }],
+            });
         });
         vi.stubGlobal('fetch', azureFetch);
 
@@ -21,10 +25,10 @@ describe('transcription endpoint', () => {
         const response = await worker.fetch(new Request('https://example.com/transcribe', {
             method: 'POST',
             body: formData,
-        }), { SECRET_KEY: 'test-secret' });
+        }), { SECRET_KEY: 'test-secret', REGION: 'westus' });
 
         expect(response.status).toBe(200);
-        expect(await response.json()).toEqual({ text: '你好。\n世界。' });
+        expect(await response.json()).toEqual({ text: '你好。 Hello.', locales: ['zh-CN', 'en-US'] });
         expect(azureFetch).toHaveBeenCalledOnce();
     });
 
