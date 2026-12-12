@@ -274,11 +274,17 @@
         }
 
         async function convertRecordingToWav(recording) {
-            const audioContext = new AudioContext();
+            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+            const OfflineAudioContextClass = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+            if (!AudioContextClass || !OfflineAudioContextClass) {
+                throw new Error("当前浏览器不支持音频转换，无法准备录音回放和识别。");
+            }
+
+            const audioContext = new AudioContextClass();
             try {
                 const decodedAudio = await audioContext.decodeAudioData(await recording.arrayBuffer());
                 const sampleRate = 16000;
-                const offlineContext = new OfflineAudioContext(
+                const offlineContext = new OfflineAudioContextClass(
                     1,
                     Math.ceil(decodedAudio.duration * sampleRate),
                     sampleRate,
@@ -293,13 +299,8 @@
             }
         }
 
-        async function transcribeRecording(recording) {
-            if (!recording.size) {
-                throw new Error("没有录到音频，请重试。");
-            }
-
+        async function transcribeRecording(wavRecording) {
             recordingStatus.textContent = "正在准备音频并识别...";
-            const wavRecording = await convertRecordingToWav(recording);
             const formData = new FormData();
             formData.append("audio", wavRecording, "recording.wav");
 
@@ -309,7 +310,13 @@
             });
             const result = await response.json();
             if (!response.ok) {
-                throw new Error(result.error || `语音识别失败（HTTP ${response.status}）`);
+                const serviceError = typeof result.error === "string" ? result.error : "";
+                const detail = serviceError.match(/"message"\s*:\s*"([^"]+)"/u)?.[1];
+                throw new Error(
+                    detail
+                        ? `语音识别失败：${detail}。请确认录音中有清晰语音，并适当延长录音时间。`
+                        : serviceError || `语音识别失败（HTTP ${response.status}）`,
+                );
             }
 
             transcriptionResult.value = result.text || "";
@@ -336,25 +343,39 @@
                 clearRecordingPlayback();
                 recordedChunks = [];
                 mediaRecorder = new MediaRecorder(stream);
-                mediaRecorder.addEventListener("dataavailable", (event) => {
+                const recorder = mediaRecorder;
+                recorder.addEventListener("dataavailable", (event) => {
                     if (event.data.size) recordedChunks.push(event.data);
                 });
-                mediaRecorder.addEventListener("stop", async () => {
+                recorder.addEventListener("stop", async () => {
                     stream.getTracks().forEach((track) => track.stop());
                     stopRecordingButton.disabled = true;
                     try {
-                        const recording = new Blob(recordedChunks, { type: mediaRecorder.mimeType });
-                        setRecordingPlayback(recording);
-                        await transcribeRecording(recording);
+                        const recording = new Blob(recordedChunks, {
+                            type: recorder.mimeType || recordedChunks[0]?.type || "audio/webm",
+                        });
+                        if (!recording.size) {
+                            throw new Error("没有录到音频，请检查麦克风权限后重试。");
+                        }
+
+                        let wavRecording;
+                        try {
+                            wavRecording = await convertRecordingToWav(recording);
+                            setRecordingPlayback(wavRecording);
+                        } catch (error) {
+                            setRecordingPlayback(recording);
+                            throw error;
+                        }
+                        await transcribeRecording(wavRecording);
                     } catch (error) {
                         console.error("Speech transcription failed:", error);
                         recordingStatus.textContent = error.message || "语音识别失败。";
                     } finally {
                         startRecordingButton.disabled = false;
-                        mediaRecorder = null;
+                        if (mediaRecorder === recorder) mediaRecorder = null;
                     }
                 }, { once: true });
-                mediaRecorder.start();
+                recorder.start();
                 stopRecordingButton.disabled = false;
                 recordingStatus.textContent = "正在录音...";
             } catch (error) {

@@ -29,6 +29,8 @@ const speechApi = async (ssml, region, ttsHeaders) => {
     }
 };
 
+const getVoiceLocale = (voice) => /^([a-z]{2,3}-[A-Z]{2})-/u.exec(voice)?.[1] ?? "en-US";
+
 const decodeXmlEntities = (text) =>
     text.replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (entity, value) => {
         if (value[0] === "#") {
@@ -261,13 +263,18 @@ export default {
                     if (!text || !voice) {
                         return new Response("Missing required fields", { status: 400 });
                     }
-                    const ssml = `<speak xmlns="http://www.w3.org/2001/10/synthesis" xmlns:mstts="http://www.w3.org/2001/mstts" xmlns:emo="http://www.w3.org/2009/10/emotionml" version="1.0" xml:lang="en-US">
+                    const locale = getVoiceLocale(voice);
+                    const styleExpression = voiceStyle
+                        ? `<mstts:express-as style="${voiceStyle}">`
+                        : "";
+                    const styleExpressionEnd = voiceStyle ? "</mstts:express-as>" : "";
+                    const ssml = `<speak xmlns="http://www.w3.org/2001/10/synthesis" xmlns:mstts="http://www.w3.org/2001/mstts" xmlns:emo="http://www.w3.org/2009/10/emotionml" version="1.0" xml:lang="${locale}">
                     <voice name="${voice}">
-                    <mstts:express-as style="${voiceStyle}">
+                    ${styleExpression}
                         <prosody rate="${rate}%" pitch="${pitch}%">
                         ${text}
                        </prosody>
-                        </mstts:express-as>
+                        ${styleExpressionEnd}
                     </voice>
                     </speak>`;
                 
