@@ -134,6 +134,28 @@
             padding: 10px;
             /* 调整按钮的内边距，根据需要进行调整 */
         }
+
+        .speech-to-text {
+            margin: 32px 0 80px;
+            padding: 16px;
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            background: #fff;
+        }
+
+        .speech-to-text textarea {
+            box-sizing: border-box;
+            min-height: 120px;
+        }
+
+        .speech-to-text button:disabled {
+            cursor: not-allowed;
+            opacity: .6;
+        }
+
+        #recordingStatus {
+            min-height: 1.5em;
+        }
     </style>
 </head>
 
@@ -168,6 +190,18 @@
             </div>
         </div>
         <audio id="audioPlayer" controls></audio>
+
+        <section class="speech-to-text" aria-labelledby="transcriptionHeading">
+            <h2 id="transcriptionHeading">语音转文字</h2>
+            <p>点击开始录音，停止后将自动识别为简体中文。</p>
+            <div class="button-group">
+                <button id="startRecordingButton" type="button">开始录音</button>
+                <button id="stopRecordingButton" type="button" disabled>停止并识别</button>
+            </div>
+            <p id="recordingStatus" role="status" aria-live="polite">等待开始录音。</p>
+            <label for="transcriptionResult">识别结果：</label>
+            <textarea id="transcriptionResult" rows="6" readonly></textarea>
+        </section>
     </main>
 
 
@@ -179,6 +213,136 @@
     </footer>
 
     <script>
+        const startRecordingButton = document.getElementById("startRecordingButton");
+        const stopRecordingButton = document.getElementById("stopRecordingButton");
+        const recordingStatus = document.getElementById("recordingStatus");
+        const transcriptionResult = document.getElementById("transcriptionResult");
+        let mediaRecorder = null;
+        let recordedChunks = [];
+
+        function encodeWav(audioBuffer) {
+            const samples = audioBuffer.getChannelData(0);
+            const wavBuffer = new ArrayBuffer(44 + samples.length * 2);
+            const view = new DataView(wavBuffer);
+            const writeString = (offset, value) => {
+                for (let index = 0; index < value.length; index++) {
+                    view.setUint8(offset + index, value.charCodeAt(index));
+                }
+            };
+
+            writeString(0, "RIFF");
+            view.setUint32(4, 36 + samples.length * 2, true);
+            writeString(8, "WAVE");
+            writeString(12, "fmt ");
+            view.setUint32(16, 16, true);
+            view.setUint16(20, 1, true);
+            view.setUint16(22, 1, true);
+            view.setUint32(24, audioBuffer.sampleRate, true);
+            view.setUint32(28, audioBuffer.sampleRate * 2, true);
+            view.setUint16(32, 2, true);
+            view.setUint16(34, 16, true);
+            writeString(36, "data");
+            view.setUint32(40, samples.length * 2, true);
+
+            for (let index = 0; index < samples.length; index++) {
+                const sample = Math.max(-1, Math.min(1, samples[index]));
+                view.setInt16(44 + index * 2, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+            }
+
+            return new Blob([wavBuffer], { type: "audio/wav" });
+        }
+
+        async function convertRecordingToWav(recording) {
+            const audioContext = new AudioContext();
+            try {
+                const decodedAudio = await audioContext.decodeAudioData(await recording.arrayBuffer());
+                const sampleRate = 16000;
+                const offlineContext = new OfflineAudioContext(
+                    1,
+                    Math.ceil(decodedAudio.duration * sampleRate),
+                    sampleRate,
+                );
+                const source = offlineContext.createBufferSource();
+                source.buffer = decodedAudio;
+                source.connect(offlineContext.destination);
+                source.start();
+                return encodeWav(await offlineContext.startRendering());
+            } finally {
+                await audioContext.close();
+            }
+        }
+
+        async function transcribeRecording(recording) {
+            if (!recording.size) {
+                throw new Error("没有录到音频，请重试。");
+            }
+
+            recordingStatus.textContent = "正在准备音频并识别...";
+            const wavRecording = await convertRecordingToWav(recording);
+            const formData = new FormData();
+            formData.append("audio", wavRecording, "recording.wav");
+
+            const response = await fetch("/transcribe", {
+                method: "POST",
+                body: formData,
+            });
+            const result = await response.json();
+            if (!response.ok) {
+                throw new Error(result.error || `语音识别失败（HTTP ${response.status}）`);
+            }
+
+            transcriptionResult.value = result.text || "";
+            recordingStatus.textContent = result.text ? "识别完成。" : "没有识别到语音内容。";
+        }
+
+        startRecordingButton.addEventListener("click", async () => {
+            if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+                recordingStatus.textContent = "当前浏览器不支持录音，请使用最新版浏览器并通过 HTTPS 访问。";
+                return;
+            }
+
+            startRecordingButton.disabled = true;
+            recordingStatus.textContent = "正在请求麦克风权限...";
+            let stream;
+            try {
+                stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                recordedChunks = [];
+                mediaRecorder = new MediaRecorder(stream);
+                mediaRecorder.addEventListener("dataavailable", (event) => {
+                    if (event.data.size) recordedChunks.push(event.data);
+                });
+                mediaRecorder.addEventListener("stop", async () => {
+                    stream.getTracks().forEach((track) => track.stop());
+                    stopRecordingButton.disabled = true;
+                    try {
+                        const recording = new Blob(recordedChunks, { type: mediaRecorder.mimeType });
+                        await transcribeRecording(recording);
+                    } catch (error) {
+                        console.error("Speech transcription failed:", error);
+                        recordingStatus.textContent = error.message || "语音识别失败。";
+                    } finally {
+                        startRecordingButton.disabled = false;
+                        mediaRecorder = null;
+                    }
+                }, { once: true });
+                mediaRecorder.start();
+                stopRecordingButton.disabled = false;
+                recordingStatus.textContent = "正在录音...";
+            } catch (error) {
+                stream?.getTracks().forEach((track) => track.stop());
+                console.error("Microphone access failed:", error);
+                recordingStatus.textContent = error.message || "无法访问麦克风，请检查浏览器权限。";
+                startRecordingButton.disabled = false;
+            }
+        });
+
+        stopRecordingButton.addEventListener("click", () => {
+            if (mediaRecorder?.state === "recording") {
+                mediaRecorder.stop();
+                recordingStatus.textContent = "录音已停止。";
+            }
+        });
+
         const voiceStyles = [{ "LocalName": "晓辰", "ShortName": "zh-CN-XiaochenNeural", "VoiceStyleNames": [""] }, { "LocalName": "晓晓", "ShortName": "zh-CN-XiaoxiaoNeural", "VoiceStyleNames": ["assistant", "chat", "customerservice", "newscast", "affectionate", "angry", "calm", "cheerful", "disgruntled", "fearful", "gentle", "lyrical", "sad", "serious", "poetry-reading", "friendly", "Default"] }, { "LocalName": "晓萱", "ShortName": "zh-CN-XiaoxuanNeural", "VoiceStyleNames": ["calm", "fearful", "cheerful", "disgruntled", "serious", "angry", "gentle", "depressed", "Default"] }, { "LocalName": "晓涵", "ShortName": "zh-CN-XiaohanNeural", "VoiceStyleNames": ["calm", "fearful", "cheerful", "disgruntled", "serious", "angry", "sad", "gentle", "affectionate", "embarrassed", "Default"] }, { "LocalName": "晓甄", "ShortName": "zh-CN-XiaozhenNeural", "VoiceStyleNames": ["angry", "disgruntled", "cheerful", "fearful", "sad", "serious", "Default"] }, { "LocalName": "云健", "ShortName": "zh-CN-YunjianNeural", "VoiceStyleNames": ["narration-relaxed", "sports-commentary", "sports-commentary-excited", "angry", "disgruntled", "cheerful", "sad", "serious", "depressed", "documentary-narration", "Default"] }, { "LocalName": "晓颜", "ShortName": "zh-CN-XiaoyanNeural", "VoiceStyleNames": [""] }, { "LocalName": "晓伊", "ShortName": "zh-CN-XiaoyiNeural", "VoiceStyleNames": ["angry", "disgruntled", "affectionate", "cheerful", "fearful", "sad", "embarrassed", "serious", "gentle", "Default"] }, { "LocalName": "云皓", "ShortName": "zh-CN-YunhaoNeural", "VoiceStyleNames": ["advertisement-upbeat", "Default"] }, { "LocalName": "曉佳（香港）", "ShortName": "zh-HK-HiuGaaiNeural", "VoiceStyleNames": [""] }, { "LocalName": "晓妮（陕西）", "ShortName": "zh-CN-shaanxi-XiaoniNeural", "VoiceStyleNames": [""] }, { "LocalName": "晓双", "ShortName": "zh-CN-XiaoshuangNeural", "VoiceStyleNames": ["chat", "Default"] }, { "LocalName": "晓梦", "ShortName": "zh-CN-XiaomengNeural", "VoiceStyleNames": ["chat", "Default"] }, { "LocalName": "云枫", "ShortName": "zh-CN-YunfengNeural", "VoiceStyleNames": ["angry", "disgruntled", "cheerful", "fearful", "sad", "serious", "depressed", "Default"] }, { "LocalName": "云泽", "ShortName": "zh-CN-YunzeNeural", "VoiceStyleNames": ["calm", "fearful", "cheerful", "disgruntled", "serious", "angry", "sad", "depressed", "documentary-narration", "Default"] }, { "LocalName": "曉臻（台湾）", "ShortName": "zh-TW-HsiaoChenNeural", "VoiceStyleNames": [""] }, { "LocalName": "晓北（辽宁）", "ShortName": "zh-CN-liaoning-XiaobeiNeural", "VoiceStyleNames": [""] }, { "LocalName": "晓秋", "ShortName": "zh-CN-XiaoqiuNeural", "VoiceStyleNames": [""] }, { "LocalName": "云野", "ShortName": "zh-CN-YunyeNeural", "VoiceStyleNames": ["embarrassed", "calm", "fearful", "cheerful", "disgruntled", "serious", "angry", "sad", "Default"] }, { "LocalName": "云希（四川）", "ShortName": "zh-CN-sichuan-YunxiNeural", "VoiceStyleNames": [""] }, { "LocalName": "晓睿", "ShortName": "zh-CN-XiaoruiNeural", "VoiceStyleNames": ["calm", "fearful", "angry", "sad", "Default"] }, { "LocalName": "云希", "ShortName": "zh-CN-YunxiNeural", "VoiceStyleNames": ["narration-relaxed", "embarrassed", "fearful", "cheerful", "disgruntled", "serious", "angry", "sad", "depressed", "chat", "assistant", "newscast", "Default"] }, { "LocalName": "雲哲（台湾）", "ShortName": "zh-TW-YunJheNeural", "VoiceStyleNames": [""] }, { "LocalName": "晓悠", "ShortName": "zh-CN-XiaoyouNeural", "VoiceStyleNames": [""] }, { "LocalName": "云夏", "ShortName": "zh-CN-YunxiaNeural", "VoiceStyleNames": ["calm", "fearful", "cheerful", "angry", "sad", "Default"] }, { "LocalName": "云登（河南）", "ShortName": "zh-CN-henan-YundengNeural", "VoiceStyleNames": [""] }, { "LocalName": "云扬", "ShortName": "zh-CN-YunyangNeural", "VoiceStyleNames": ["customerservice", "narration-professional", "newscast-casual", "Default"] }, { "LocalName": "曉雨（台湾）", "ShortName": "zh-TW-HsiaoYuNeural", "VoiceStyleNames": [""] }, { "LocalName": "雲龍（香港）", "ShortName": "zh-HK-WanLungNeural", "VoiceStyleNames": [""] }, { "LocalName": "晓墨", "ShortName": "zh-CN-XiaomoNeural", "VoiceStyleNames": ["embarrassed", "calm", "fearful", "cheerful", "disgruntled", "serious", "angry", "sad", "depressed", "affectionate", "gentle", "envious", "Default"] }, { "LocalName": "曉曼（香港）", "ShortName": "zh-HK-HiuMaanNeural", "VoiceStyleNames": [""] }, { "LocalName": "晓翔（山东）", "ShortName": "zh-CN-shandong-YunxiangNeural", "VoiceStyleNames": [""] }]
         const voiceSelect = document.getElementById("voiceSelect");
         const voiceStyleSelect = document.getElementById("voiceStyleSelect");

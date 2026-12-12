@@ -146,6 +146,62 @@ export default {
                     },
                 });
             }
+        } else if (url.pathname === "/transcribe") {
+            if (request.method !== "POST") {
+                return new Response("Method not allowed", { status: 405 });
+            }
+            if (!secretKey) {
+                return Response.json({ error: "Speech service key is not configured" }, { status: 500 });
+            }
+
+            try {
+                let formData;
+                try {
+                    formData = await request.formData();
+                } catch {
+                    return Response.json({ error: "Invalid multipart form data" }, { status: 400 });
+                }
+                const audio = formData.get("audio");
+                if (!(audio instanceof File) || audio.size === 0) {
+                    return Response.json({ error: "An audio recording is required" }, { status: 400 });
+                }
+
+                const speechForm = new FormData();
+                speechForm.append("audio", audio, audio.name || "recording.wav");
+                speechForm.append("definition", JSON.stringify({ locales: ["zh-CN"] }));
+
+                const response = await fetch(
+                    "https://eastus.api.cognitive.microsoft.com/speechtotext/transcriptions:transcribe?api-version=2025-10-15",
+                    {
+                        method: "POST",
+                        headers: { "Ocp-Apim-Subscription-Key": secretKey },
+                        body: speechForm,
+                    },
+                );
+                const responseText = await response.text();
+                if (!response.ok) {
+                    console.error("Speech transcription failed:", response.status, responseText);
+                    return Response.json(
+                        { error: responseText || `Speech service returned HTTP ${response.status}` },
+                        { status: response.status },
+                    );
+                }
+
+                let result;
+                try {
+                    result = JSON.parse(responseText);
+                } catch {
+                    throw new Error("Speech service returned an invalid response");
+                }
+                const text = Array.isArray(result.combinedPhrases)
+                    ? result.combinedPhrases.map((phrase) => phrase.text).filter(Boolean).join("\n")
+                    : "";
+
+                return Response.json({ text });
+            } catch (error) {
+                console.error("Speech transcription error:", error);
+                return Response.json({ error: error.message }, { status: 500 });
+            }
         } else if (url.pathname === "/subtitle") {
             if (request.method !== "POST") {
                 return new Response("Method not allowed", { status: 405 });
