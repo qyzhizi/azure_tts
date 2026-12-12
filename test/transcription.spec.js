@@ -11,7 +11,7 @@ describe('transcription endpoint', () => {
             expect(url).toContain('https://westus.api.cognitive.microsoft.com/');
             expect(url).toContain('/speechtotext/transcriptions:transcribe?api-version=2025-10-15');
             expect(options.headers['Ocp-Apim-Subscription-Key']).toBe('test-secret');
-            expect(options.body.get('definition')).toBe('{"locales":[]}');
+            expect(options.body.get('definition')).toBe('{"locales":["zh-CN","en-US"]}');
             expect(options.body.get('audio').name).toBe('recording.wav');
             return Response.json({
                 combinedPhrases: [{ text: '你好。 Hello.' }],

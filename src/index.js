@@ -168,7 +168,7 @@ export default {
 
                 const speechForm = new FormData();
                 speechForm.append("audio", audio, audio.name || "recording.wav");
-                speechForm.append("definition", JSON.stringify({ locales: [] }));
+                speechForm.append("definition", JSON.stringify({ locales: ["zh-CN", "en-US"] }));
 
                 const response = await fetch(
                     `https://${region}.api.cognitive.microsoft.com/speechtotext/transcriptions:transcribe?api-version=2025-10-15`,
